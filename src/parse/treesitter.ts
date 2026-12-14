@@ -76,6 +76,22 @@ export async function getTsTree(language: string, source: string): Promise<TsNod
   return (parser.parse(source) as unknown as { rootNode: TsNode }).rootNode;
 }
 
+/** Parse, consume, and release the tree and parser even when extraction fails. */
+export async function withTsTree<T>(
+  language: string,
+  source: string,
+  consume: (root: TsNode) => T | Promise<T>,
+): Promise<T> {
+  const parser = await getParser(language);
+  const tree = parser.parse(source);
+  try {
+    return await consume(tree.rootNode as unknown as TsNode);
+  } finally {
+    tree.delete();
+    parser.delete();
+  }
+}
+
 type NameStrategy = "field" | "firstIdent" | "declarator";
 interface DefRule {
   type: string;
@@ -142,96 +158,102 @@ export async function extractTreeSitter(
   cfg: LangConfig,
 ): Promise<ParseResult> {
   const parser = await getParser(language);
+  const tree = parser.parse(source);
   // Capture the root wrapper ONCE: web-tree-sitter returns a fresh node wrapper on
   // each `.rootNode` access, and node identity must be stable across both passes for
   // the defNodeId Map (keyed by pass-A nodes) to match in pass B — otherwise every
   // call is misattributed to the file instead of its enclosing definition.
-  const root = (parser.parse(source) as unknown as { rootNode: TsNode }).rootNode;
-  const nodes: GraphNode[] = [];
-  const edges: GraphEdge[] = [];
-  let unresolved = 0;
+  const root = tree.rootNode as unknown as TsNode;
+  try {
+    const nodes: GraphNode[] = [];
+    const edges: GraphEdge[] = [];
+    let unresolved = 0;
 
-  const fileId = nodeId(path, "<file>");
-  nodes.push({
-    id: fileId, kind: "file", qualifiedName: "<file>", filePath: path, language,
-    startLine: 1, endLine: source.split("\n").length,
-  });
+    const fileId = nodeId(path, "<file>");
+    nodes.push({
+      id: fileId, kind: "file", qualifiedName: "<file>", filePath: path, language,
+      startLine: 1, endLine: source.split("\n").length,
+    });
 
-  const defByName = new Map<string, string>();
-  const defNodeId = new Map<TsNode, string>();
+    const defByName = new Map<string, string>();
+    const defNodeId = new Map<TsNode, string>();
 
-  // Pass A: collect definitions + containment
-  function walkDefs(n: TsNode, nameStack: string[], ownerId: string): void {
-    let owner = ownerId;
-    let stack = nameStack;
-    const d = defOf(cfg, n);
-    if (d) {
-      const fqn = [...nameStack, d.name].join(".");
-      const id = nodeId(path, fqn);
-      nodes.push({
-        id, kind: d.kind, qualifiedName: fqn, filePath: path, language,
-        startLine: n.startPosition.row + 1, endLine: n.endPosition.row + 1,
-        signature: firstLine(n.text),
-      });
-      edges.push({
-        source: ownerId, target: id, kind: "contains", line: n.startPosition.row + 1,
-        col: n.startPosition.column + 1, provenance: "ast_exact", confidence: 1, resolver: language,
-      });
-      if (!defByName.has(d.name)) defByName.set(d.name, id);
-      defNodeId.set(n, id);
-      stack = [...nameStack, d.name];
-      owner = id;
-    }
-    for (const c of n.namedChildren) walkDefs(c, stack, owner);
-  }
-  walkDefs(root, [], fileId);
-
-  const unresolvedNodes = new Set<string>();
-  function ensureUnresolved(name: string, line: number): string {
-    const qn = `<unresolved>.${name}`;
-    const id = nodeId(path, qn);
-    if (!unresolvedNodes.has(id)) {
-      unresolvedNodes.add(id);
-      nodes.push({ id, kind: "unresolved", qualifiedName: qn, filePath: path, language, startLine: line, endLine: line });
-    }
-    return id;
-  }
-
-  const emitted = new Set<string>();
-  function pushEdge(e: GraphEdge): void {
-    // line in the key so each call site gets an edge, matching typescript.ts (F1).
-    const key = `${e.source}|${e.target}|${e.kind}|${e.line}`;
-    if (emitted.has(key)) return;
-    emitted.add(key);
-    edges.push(e);
-  }
-
-  // Pass B: calls
-  function walkCalls(n: TsNode, ownerId: string): void {
-    const owner = defNodeId.get(n) ?? ownerId;
-    const fn = callFnOf(cfg, n);
-    if (fn) {
-      const line = n.startPosition.row + 1;
-      const col = n.startPosition.column + 1;
-      if (fn && fn.type === cfg.identType) {
-        const target = defByName.get(fn.text);
-        if (target) {
-          pushEdge({ source: owner, target, kind: "calls", line, col, provenance: "ast_exact", confidence: 1, resolver: language, readWrite: "call" });
-        } else {
-          unresolved++;
-          pushEdge({ source: owner, target: ensureUnresolved(fn.text, line), kind: "calls", line, col, provenance: "unresolved", confidence: 0, resolver: language, readWrite: "call", metadata: { boundary: "unresolved-callee" } });
-        }
-      } else if (fn && cfg.selectorTypes.includes(fn.type)) {
-        const name = fn.namedChildren[fn.namedChildren.length - 1]?.text ?? fn.text;
-        unresolved++;
-        pushEdge({ source: owner, target: ensureUnresolved(name, line), kind: "calls", line, col, provenance: "unresolved", confidence: 0, resolver: language, readWrite: "call", metadata: { boundary: "dynamic-dispatch" } });
+    // Pass A: collect definitions + containment
+    function walkDefs(n: TsNode, nameStack: string[], ownerId: string): void {
+      let owner = ownerId;
+      let stack = nameStack;
+      const d = defOf(cfg, n);
+      if (d) {
+        const fqn = [...nameStack, d.name].join(".");
+        const id = nodeId(path, fqn);
+        nodes.push({
+          id, kind: d.kind, qualifiedName: fqn, filePath: path, language,
+          startLine: n.startPosition.row + 1, endLine: n.endPosition.row + 1,
+          signature: firstLine(n.text),
+        });
+        edges.push({
+          source: ownerId, target: id, kind: "contains", line: n.startPosition.row + 1,
+          col: n.startPosition.column + 1, provenance: "ast_exact", confidence: 1, resolver: language,
+        });
+        if (!defByName.has(d.name)) defByName.set(d.name, id);
+        defNodeId.set(n, id);
+        stack = [...nameStack, d.name];
+        owner = id;
       }
+      for (const c of n.namedChildren) walkDefs(c, stack, owner);
     }
-    for (const c of n.namedChildren) walkCalls(c, owner);
-  }
-  walkCalls(root, fileId);
+    walkDefs(root, [], fileId);
 
-  return { nodes, edges, unresolved, imports: [] };
+    const unresolvedNodes = new Set<string>();
+    function ensureUnresolved(name: string, line: number): string {
+      const qn = `<unresolved>.${name}`;
+      const id = nodeId(path, qn);
+      if (!unresolvedNodes.has(id)) {
+        unresolvedNodes.add(id);
+        nodes.push({ id, kind: "unresolved", qualifiedName: qn, filePath: path, language, startLine: line, endLine: line });
+      }
+      return id;
+    }
+
+    const emitted = new Set<string>();
+    function pushEdge(e: GraphEdge): void {
+      // line in the key so each call site gets an edge, matching typescript.ts (F1).
+      const key = `${e.source}|${e.target}|${e.kind}|${e.line}`;
+      if (emitted.has(key)) return;
+      emitted.add(key);
+      edges.push(e);
+    }
+
+    // Pass B: calls
+    function walkCalls(n: TsNode, ownerId: string): void {
+      const owner = defNodeId.get(n) ?? ownerId;
+      const fn = callFnOf(cfg, n);
+      if (fn) {
+        const line = n.startPosition.row + 1;
+        const col = n.startPosition.column + 1;
+        if (fn && fn.type === cfg.identType) {
+          const target = defByName.get(fn.text);
+          if (target) {
+            pushEdge({ source: owner, target, kind: "calls", line, col, provenance: "ast_exact", confidence: 1, resolver: language, readWrite: "call" });
+          } else {
+            unresolved++;
+            pushEdge({ source: owner, target: ensureUnresolved(fn.text, line), kind: "calls", line, col, provenance: "unresolved", confidence: 0, resolver: language, readWrite: "call", metadata: { boundary: "unresolved-callee" } });
+          }
+        } else if (fn && cfg.selectorTypes.includes(fn.type)) {
+          const name = fn.namedChildren[fn.namedChildren.length - 1]?.text ?? fn.text;
+          unresolved++;
+          pushEdge({ source: owner, target: ensureUnresolved(name, line), kind: "calls", line, col, provenance: "unresolved", confidence: 0, resolver: language, readWrite: "call", metadata: { boundary: "dynamic-dispatch" } });
+        }
+      }
+      for (const c of n.namedChildren) walkCalls(c, owner);
+    }
+    walkCalls(root, fileId);
+
+    return { nodes, edges, unresolved, imports: [] };
+  } finally {
+    tree.delete();
+    parser.delete();
+  }
 }
 
 /**

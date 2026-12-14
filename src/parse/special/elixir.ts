@@ -1,7 +1,7 @@
 import { nodeId } from "../../core/types.js";
 import type { GraphNode, GraphEdge } from "../../core/types.js";
 import type { ParseResult } from "../extract.js";
-import { getTsTree, type TsNode } from "../treesitter.js";
+import { withTsTree, type TsNode } from "../treesitter.js";
 
 /**
  * Elixir special extractor. In Elixir there is no `def` *node*: `defmodule`,
@@ -54,94 +54,95 @@ function moduleName(n: TsNode): string | null {
 }
 
 export async function extractElixir(path: string, source: string, language: string): Promise<ParseResult> {
-  const root = await getTsTree(language, source);
-  const nodes: GraphNode[] = [];
-  const edges: GraphEdge[] = [];
-  let unresolved = 0;
+  return withTsTree(language, source, (root) => {
+    const nodes: GraphNode[] = [];
+    const edges: GraphEdge[] = [];
+    let unresolved = 0;
 
-  const fileId = nodeId(path, "<file>");
-  nodes.push({
-    id: fileId, kind: "file", qualifiedName: "<file>", filePath: path, language,
-    startLine: 1, endLine: source.split("\n").length,
+    const fileId = nodeId(path, "<file>");
+    nodes.push({
+      id: fileId, kind: "file", qualifiedName: "<file>", filePath: path, language,
+      startLine: 1, endLine: source.split("\n").length,
+    });
+
+    const defByName = new Map<string, string>();
+    const ownerOf = new Map<TsNode, string>(); // def/module call node → its node id
+    const signatures = new Set<TsNode>(); // def header calls — never invocations
+
+    // Pass A: definitions + containment.
+    function walkDefs(n: TsNode, stack: string[], owner: string): void {
+      const head = callHead(n);
+      let nextStack = stack;
+      let nextOwner = owner;
+      if (head && (MODULE_MACROS.has(head.text) || DEF_MACROS.has(head.text))) {
+        const isModule = MODULE_MACROS.has(head.text);
+        if (!isModule) {
+          const sig = signatureNode(n);
+          if (sig) signatures.add(sig);
+        }
+        const name = isModule ? moduleName(n) : defName(n);
+        if (name) {
+          const fqn = [...stack, name].join(".");
+          const id = nodeId(path, fqn);
+          nodes.push({
+            id, kind: isModule ? "module" : "function", qualifiedName: fqn, filePath: path, language,
+            startLine: n.startPosition.row + 1, endLine: n.endPosition.row + 1, signature: firstLine(n.text),
+          });
+          edges.push({
+            source: owner, target: id, kind: "contains", line: n.startPosition.row + 1,
+            col: n.startPosition.column + 1, provenance: "ast_exact", confidence: 1, resolver: "elixir",
+          });
+          if (!isModule && !defByName.has(name)) defByName.set(name, id);
+          ownerOf.set(n, id);
+          nextStack = [...stack, name];
+          nextOwner = id;
+        }
+      }
+      for (const c of n.namedChildren) walkDefs(c, nextStack, nextOwner);
+    }
+    walkDefs(root, [], fileId);
+
+    const unresolvedNodes = new Set<string>();
+    function ensureUnresolved(name: string, line: number): string {
+      const qn = `<unresolved>.${name}`;
+      const id = nodeId(path, qn);
+      if (!unresolvedNodes.has(id)) {
+        unresolvedNodes.add(id);
+        nodes.push({ id, kind: "unresolved", qualifiedName: qn, filePath: path, language, startLine: line, endLine: line });
+      }
+      return id;
+    }
+
+    const emitted = new Set<string>();
+    function pushEdge(e: GraphEdge): void {
+      // line in the key so each call site gets an edge, matching typescript.ts (F1).
+      const key = `${e.source}|${e.target}|${e.kind}|${e.line}`;
+      if (emitted.has(key)) return;
+      emitted.add(key);
+      edges.push(e);
+    }
+
+    // Pass B: calls. Skip each def-macro's signature call so `add(a, b)` in the
+    // header is not mistaken for an invocation of `add`.
+    function walkCalls(n: TsNode, owner: string): void {
+      if (signatures.has(n)) return; // def header — not an invocation, prune the subtree
+      const nextOwner = ownerOf.get(n) ?? owner;
+      const head = callHead(n);
+      if (head && !DEF_MACROS.has(head.text) && !MODULE_MACROS.has(head.text)) {
+        const line = n.startPosition.row + 1;
+        const col = n.startPosition.column + 1;
+        const target = defByName.get(head.text);
+        if (target) {
+          pushEdge({ source: owner, target, kind: "calls", line, col, provenance: "ast_exact", confidence: 1, resolver: "elixir", readWrite: "call" });
+        } else {
+          unresolved++;
+          pushEdge({ source: owner, target: ensureUnresolved(head.text, line), kind: "calls", line, col, provenance: "unresolved", confidence: 0, resolver: "elixir", readWrite: "call", metadata: { boundary: "unresolved-callee" } });
+        }
+      }
+      for (const c of n.namedChildren) walkCalls(c, nextOwner);
+    }
+    walkCalls(root, fileId);
+
+    return { nodes, edges, unresolved, imports: [] };
   });
-
-  const defByName = new Map<string, string>();
-  const ownerOf = new Map<TsNode, string>(); // def/module call node → its node id
-  const signatures = new Set<TsNode>(); // def header calls — never invocations
-
-  // Pass A: definitions + containment.
-  function walkDefs(n: TsNode, stack: string[], owner: string): void {
-    const head = callHead(n);
-    let nextStack = stack;
-    let nextOwner = owner;
-    if (head && (MODULE_MACROS.has(head.text) || DEF_MACROS.has(head.text))) {
-      const isModule = MODULE_MACROS.has(head.text);
-      if (!isModule) {
-        const sig = signatureNode(n);
-        if (sig) signatures.add(sig);
-      }
-      const name = isModule ? moduleName(n) : defName(n);
-      if (name) {
-        const fqn = [...stack, name].join(".");
-        const id = nodeId(path, fqn);
-        nodes.push({
-          id, kind: isModule ? "module" : "function", qualifiedName: fqn, filePath: path, language,
-          startLine: n.startPosition.row + 1, endLine: n.endPosition.row + 1, signature: firstLine(n.text),
-        });
-        edges.push({
-          source: owner, target: id, kind: "contains", line: n.startPosition.row + 1,
-          col: n.startPosition.column + 1, provenance: "ast_exact", confidence: 1, resolver: "elixir",
-        });
-        if (!isModule && !defByName.has(name)) defByName.set(name, id);
-        ownerOf.set(n, id);
-        nextStack = [...stack, name];
-        nextOwner = id;
-      }
-    }
-    for (const c of n.namedChildren) walkDefs(c, nextStack, nextOwner);
-  }
-  walkDefs(root, [], fileId);
-
-  const unresolvedNodes = new Set<string>();
-  function ensureUnresolved(name: string, line: number): string {
-    const qn = `<unresolved>.${name}`;
-    const id = nodeId(path, qn);
-    if (!unresolvedNodes.has(id)) {
-      unresolvedNodes.add(id);
-      nodes.push({ id, kind: "unresolved", qualifiedName: qn, filePath: path, language, startLine: line, endLine: line });
-    }
-    return id;
-  }
-
-  const emitted = new Set<string>();
-  function pushEdge(e: GraphEdge): void {
-    // line in the key so each call site gets an edge, matching typescript.ts (F1).
-    const key = `${e.source}|${e.target}|${e.kind}|${e.line}`;
-    if (emitted.has(key)) return;
-    emitted.add(key);
-    edges.push(e);
-  }
-
-  // Pass B: calls. Skip each def-macro's signature call so `add(a, b)` in the
-  // header is not mistaken for an invocation of `add`.
-  function walkCalls(n: TsNode, owner: string): void {
-    if (signatures.has(n)) return; // def header — not an invocation, prune the subtree
-    const nextOwner = ownerOf.get(n) ?? owner;
-    const head = callHead(n);
-    if (head && !DEF_MACROS.has(head.text) && !MODULE_MACROS.has(head.text)) {
-      const line = n.startPosition.row + 1;
-      const col = n.startPosition.column + 1;
-      const target = defByName.get(head.text);
-      if (target) {
-        pushEdge({ source: owner, target, kind: "calls", line, col, provenance: "ast_exact", confidence: 1, resolver: "elixir", readWrite: "call" });
-      } else {
-        unresolved++;
-        pushEdge({ source: owner, target: ensureUnresolved(head.text, line), kind: "calls", line, col, provenance: "unresolved", confidence: 0, resolver: "elixir", readWrite: "call", metadata: { boundary: "unresolved-callee" } });
-      }
-    }
-    for (const c of n.namedChildren) walkCalls(c, nextOwner);
-  }
-  walkCalls(root, fileId);
-
-  return { nodes, edges, unresolved, imports: [] };
 }

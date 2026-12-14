@@ -37,7 +37,7 @@ See `docs/superpowers/specs/` for the design and `docs/superpowers/plans/` for t
 ```bash
 git clone https://github.com/hypervisor-io/rinnegan.git
 cd rinnegan
-npm install        # better-sqlite3 ships a prebuilt binary (Node 22+)
+npm install        # Node 26 (see .nvmrc); Node 24 crashes in tree-sitter-swift teardown
 npm run build
 node bin/rinnegan.js index [--jobs N] # build the SQLite knowledge graph (N parse workers, default cores-1; 1 = serial)
 node bin/rinnegan.js understand "how does X work"   # minimal provenance-tagged slice
