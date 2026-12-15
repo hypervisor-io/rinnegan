@@ -16,6 +16,14 @@ beforeAll(async () => {
     ["export function realFn(a: string) {", "  return a;", "}"].join("\n"),
   );
   writeFileSync(join(root, "src/caller.ts"), 'import { realFn } from "./api";');
+  writeFileSync(
+    join(root, "src/py_imports.py"),
+    ["from pathlib import Path", "import os", "import subprocess as sp"].join("\n"),
+  );
+  writeFileSync(
+    join(root, "src/go_calls.go"),
+    ["package main", 'import "fmt"', "func main() {}"].join("\n"),
+  );
   // Separate pre-existing caller of realFn, used only by the blast-radius
   // test — keeps caller.ts's own added call (per-test, via diffAdding) from
   // colliding with the extractor's same-owner/same-target edge dedup (its
@@ -136,5 +144,33 @@ describe("Rinnegan.verify", () => {
   it("--allow suppresses a named unknown symbol", async () => {
     const rep = await vx.verify(diffAdding("src/caller.ts", "notReal();"), { allow: ["notReal"] });
     expect(rep.findings.some((f) => /notReal/.test(f.message))).toBe(false);
+  });
+
+  it("does not flag calls through Python imports as unknown", async () => {
+    for (const line of [
+      'Path("x").resolve()',
+      'os.path.join("a", "b")',
+      'sp.check_output(["x"])',
+    ]) {
+      const rep = await vx.verify(diffAdding("src/py_imports.py", line));
+      expect(rep.findings.filter((f) => f.rule === "unknown-symbol")).toEqual([]);
+    }
+    const real = await vx.verify(diffAdding("src/py_imports.py", "not_real()"));
+    expect(
+      real.findings.some(
+        (f) => f.rule === "unknown-symbol" && f.severity === "error" && /not_real/.test(f.message),
+      ),
+    ).toBe(true);
+
+    const method = await vx.verify(diffAdding("src/py_imports.py", 'data.get("x")'));
+    const methodFinding = method.findings.find(
+      (f) => f.rule === "unknown-symbol" && /get/.test(f.message),
+    );
+    expect(methodFinding?.severity).toBe("info");
+  });
+
+  it("does not flag Go selector calls through imports as unknown", async () => {
+    const rep = await vx.verify(diffAdding("src/go_calls.go", 'fmt.Println("x")'));
+    expect(rep.findings.filter((f) => f.rule === "unknown-symbol")).toEqual([]);
   });
 });

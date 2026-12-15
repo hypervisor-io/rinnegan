@@ -14,6 +14,11 @@ const PYTHON_BUILTINS = new Set([
   "print", "len", "range", "str", "int", "float", "dict", "list", "set", "tuple",
   "open", "isinstance", "super", "enumerate", "zip", "map", "filter", "sorted",
   "getattr", "setattr", "hasattr", "type", "Exception", "ValueError", "TypeError",
+  "all", "any", "next", "iter", "reversed", "sum", "min", "max", "abs", "round",
+  "bytes", "bytearray", "memoryview", "frozenset", "callable", "aiter", "anext",
+  "repr", "hash", "id", "dir", "vars", "globals", "locals", "eval", "exec",
+  "compile", "input", "property", "staticmethod", "classmethod", "object",
+  "issubclass", "exit", "quit", "help",
 ]);
 
 const GO_BUILTINS = new Set([

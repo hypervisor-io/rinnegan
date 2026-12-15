@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { nodeId } from "../core/types.js";
 import type { GraphNode, GraphEdge, NodeKind } from "../core/types.js";
-import type { ParseResult } from "./extract.js";
+import type { ParseResult, ImportRef } from "./extract.js";
 
 const require = createRequire(import.meta.url);
 
@@ -150,6 +150,85 @@ function firstLine(text: string): string {
   return text.split("\n")[0].trim().slice(0, 200);
 }
 
+function importRef(
+  localName: string,
+  importedName: string,
+  moduleSpec: string,
+  line: number,
+): ImportRef {
+  return { localName, importedName, moduleSpec, line };
+}
+
+/** Python imports bind local names; the verifier uses them to avoid false unknowns. */
+function pythonImports(root: TsNode): ImportRef[] {
+  const imports: ImportRef[] = [];
+  const walk = (n: TsNode): void => {
+    if (n.type === "import_statement") {
+      for (const c of n.namedChildren) {
+        if (c.type === "dotted_name") {
+          imports.push(importRef(c.text.split(".")[0], c.text, c.text, c.startPosition.row + 1));
+        } else if (c.type === "aliased_import") {
+          const nameNode = c.childForFieldName("name") ?? c.namedChildren[0];
+          const alias = c.namedChildren.find((child) => child.type === "identifier");
+          if (nameNode && alias) {
+            imports.push(
+              importRef(alias.text, nameNode.text, nameNode.text, c.startPosition.row + 1),
+            );
+          }
+        }
+      }
+    } else if (n.type === "import_from_statement") {
+      const moduleNode = n.namedChildren.find(
+        (c) => c.type === "dotted_name" || c.type === "relative_import",
+      );
+      const moduleSpec = moduleNode?.text ?? "";
+      let seenModule = false;
+      for (const c of n.namedChildren) {
+        if (c === moduleNode) {
+          seenModule = true;
+          continue;
+        }
+        if (!seenModule) continue;
+        if (c.type === "dotted_name") {
+          imports.push(importRef(c.text, c.text, moduleSpec, c.startPosition.row + 1));
+        } else if (c.type === "aliased_import") {
+          const nameNode = c.childForFieldName("name") ?? c.namedChildren[0];
+          const alias = c.namedChildren.find((child) => child.type === "identifier");
+          if (nameNode && alias) {
+            imports.push(
+              importRef(alias.text, nameNode.text, moduleSpec, c.startPosition.row + 1),
+            );
+          }
+        } else if (c.type === "wildcard_import") {
+          imports.push(importRef("*", "*", moduleSpec, c.startPosition.row + 1));
+        }
+      }
+    }
+    for (const child of n.namedChildren) walk(child);
+  };
+  walk(root);
+  return imports;
+}
+
+/** Go imports bind the package identifier used by selector calls. */
+function goImports(root: TsNode): ImportRef[] {
+  const imports: ImportRef[] = [];
+  const walk = (n: TsNode): void => {
+    if (n.type === "import_spec") {
+      const pathNode = n.namedChildren.find((c) => c.type === "interpreted_string_literal");
+      const moduleSpec = (pathNode?.text ?? "").replace(/^"|"$/g, "");
+      const alias = n.namedChildren.find((c) => c.type === "package_identifier");
+      const localName = alias?.text ?? moduleSpec.split("/").pop() ?? "";
+      if (moduleSpec && localName && localName !== "_" && localName !== ".") {
+        imports.push(importRef(localName, "*", moduleSpec, n.startPosition.row + 1));
+      }
+    }
+    for (const child of n.namedChildren) walk(child);
+  };
+  walk(root);
+  return imports;
+}
+
 /** Generic tree-sitter extractor: definitions + in-file call resolution + honest boundaries. */
 export async function extractTreeSitter(
   path: string,
@@ -241,15 +320,29 @@ export async function extractTreeSitter(
           }
         } else if (fn && cfg.selectorTypes.includes(fn.type)) {
           const name = fn.namedChildren[fn.namedChildren.length - 1]?.text ?? fn.text;
+          const receiver = fn.namedChildren[0]?.text ?? "";
           unresolved++;
-          pushEdge({ source: owner, target: ensureUnresolved(name, line), kind: "calls", line, col, provenance: "unresolved", confidence: 0, resolver: language, readWrite: "call", metadata: { boundary: "dynamic-dispatch" } });
+          pushEdge({
+            source: owner,
+            target: ensureUnresolved(name, line),
+            kind: "calls",
+            line,
+            col,
+            provenance: "unresolved",
+            confidence: 0,
+            resolver: language,
+            readWrite: "call",
+            metadata: { boundary: "dynamic-dispatch", receiver },
+          });
         }
       }
       for (const c of n.namedChildren) walkCalls(c, owner);
     }
     walkCalls(root, fileId);
 
-    return { nodes, edges, unresolved, imports: [] };
+    const imports =
+      language === "python" ? pythonImports(root) : language === "go" ? goImports(root) : [];
+    return { nodes, edges, unresolved, imports };
   } finally {
     tree.delete();
     parser.delete();
