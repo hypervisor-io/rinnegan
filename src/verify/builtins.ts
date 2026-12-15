@@ -18,7 +18,10 @@ const PYTHON_BUILTINS = new Set([
   "bytes", "bytearray", "memoryview", "frozenset", "callable", "aiter", "anext",
   "repr", "hash", "id", "dir", "vars", "globals", "locals", "eval", "exec",
   "compile", "input", "property", "staticmethod", "classmethod", "object",
-  "issubclass", "exit", "quit", "help",
+  "issubclass", "exit", "quit", "help", "AssertionError", "KeyError",
+  "IndexError", "AttributeError", "RuntimeError", "OSError", "FileNotFoundError",
+  "StopIteration", "NotImplementedError", "ImportError", "ModuleNotFoundError",
+  "PermissionError", "TimeoutError", "ConnectionError",
 ]);
 
 const GO_BUILTINS = new Set([
