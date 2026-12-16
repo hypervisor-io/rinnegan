@@ -4,7 +4,7 @@ import { parseFile, type ParseResult } from "../parse/extract.js";
 import { resolveImports } from "../resolution/imports.js";
 import { languageOf } from "../ingest/scanner.js";
 import { SPECS } from "../parse/treesitter.js";
-import { BUILTINS } from "./builtins.js";
+import { BUILTINS, RECEIVER_BUILTINS } from "./builtins.js";
 
 export type FindingRule = "unknown-symbol" | "signature-echo" | "blast-radius" | "parse-failure";
 export interface Finding {
@@ -193,24 +193,29 @@ function collectFindings(
         if (e.provenance === "unresolved") {
           const name = callee.qualifiedName.replace(/^<unresolved>\./, "");
           const receiver = e.metadata?.receiver;
+          const hasReceiver = typeof receiver === "string" && receiver.trim().length > 0;
           const receiverRoot =
             typeof receiver === "string"
               ? (receiver.match(/[A-Za-z_$][A-Za-z0-9_$]*/)?.[0] ?? "")
               : "";
-          if (receiverRoot && importsLocal.has(receiverRoot)) continue;
+          const builtinsSet = BUILTINS[language];
+          if (hasReceiver) {
+            if (receiverRoot && (importsLocal.has(receiverRoot) || builtinsSet?.has(receiverRoot))) continue;
+            if (RECEIVER_BUILTINS[language]?.has(name)) continue;
+          }
           if (opts.allow.has(name)) continue;
           if (importsLocal.has(name)) continue;
           if (existsInGraph(name)) continue;
-          const builtinsSet = BUILTINS[language];
           if (builtinsSet?.has(name)) continue;
+          const receiverLabel = receiverRoot || (hasReceiver ? receiver.trim() : "");
           findings.push({
-            severity: receiverRoot ? "info" : builtinsSet ? "error" : "info",
+            severity: hasReceiver ? "info" : builtinsSet ? "error" : "info",
             rule: "unknown-symbol",
             file: p.input.path,
             line: e.line,
-            message: receiverRoot
-              ? `call to '${receiverRoot}.${name}' — receiver type is not in this codebase`
-              : `call to '${name}' — no such symbol exists in this codebase (possible hallucination)`,
+            message: hasReceiver
+              ? `call to '${receiverLabel}.${name}' - receiver type is not in this codebase`
+              : `call to '${name}' - no such symbol exists in this codebase (possible hallucination)`,
           });
         } else if (e.provenance === "ast_exact" || e.provenance === "ast_inferred") {
           const name = callee.qualifiedName;

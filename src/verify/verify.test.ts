@@ -173,4 +173,24 @@ describe("Rinnegan.verify", () => {
     const rep = await vx.verify(diffAdding("src/go_calls.go", 'fmt.Println("x")'));
     expect(rep.findings.filter((f) => f.rule === "unknown-symbol")).toEqual([]);
   });
+
+  it("does not flag JS/TS globals or receiver prototype methods as unknown", async () => {
+    for (const line of [
+      '"".trim();',
+      'const v = "abc".replace("a", "b");',
+      '/^[a-z]+$/.test("abc");',
+      'expect(1).toEqual(1);',
+      'Buffer.from("x");',
+      'encodeURIComponent("a b");',
+    ]) {
+      const rep = await vx.verify(diffAdding("src/caller.ts", line));
+      expect(rep.findings.filter((f) => f.rule === "unknown-symbol")).toEqual([]);
+    }
+    const bareMethod = await vx.verify(diffAdding("src/caller.ts", "trim();"));
+    expect(
+      bareMethod.findings.some(
+        (f) => f.rule === "unknown-symbol" && f.severity === "error" && /trim/.test(f.message),
+      ),
+    ).toBe(true);
+  });
 });

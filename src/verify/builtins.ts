@@ -5,9 +5,40 @@
 
 const JS_TS_BUILTINS = new Set([
   "console", "JSON", "Math", "Object", "Array", "Promise", "Set", "Map", "String",
-  "Number", "Boolean", "Date", "RegExp", "Error", "Symbol", "parseInt", "parseFloat",
-  "isNaN", "fetch", "setTimeout", "setInterval", "clearTimeout", "clearInterval",
+  "Number", "Boolean", "Date", "RegExp", "Error", "TypeError", "RangeError",
+  "SyntaxError", "ReferenceError", "URIError", "EvalError", "AggregateError",
+  "DOMException", "Symbol", "BigInt", "WeakMap", "WeakSet", "Proxy", "Reflect",
+  "Intl", "globalThis", "parseInt", "parseFloat", "isNaN", "isFinite", "encodeURI",
+  "encodeURIComponent", "decodeURI", "decodeURIComponent", "atob", "btoa",
+  "fetch", "Request", "Response", "Headers", "FormData", "Blob", "File", "URL",
+  "URLSearchParams", "AbortController", "AbortSignal", "TextEncoder", "TextDecoder",
+  "ReadableStream", "WritableStream", "TransformStream", "Event", "EventTarget",
+  "CustomEvent", "ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array",
+  "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+  "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array",
+  "Buffer", "process", "crypto", "performance", "queueMicrotask", "setTimeout",
+  "setInterval", "clearTimeout", "clearInterval", "setImmediate", "clearImmediate",
   "structuredClone", "require",
+  "describe", "it", "test", "expect", "beforeAll", "afterAll", "beforeEach",
+  "afterEach", "vi", "jest",
+]);
+
+const JS_TS_RECEIVER_METHODS = new Set([
+  "trim", "trimStart", "trimEnd", "replace", "replaceAll", "charCodeAt", "codePointAt",
+  "charAt", "slice", "split", "join", "match", "matchAll", "test", "exec", "startsWith",
+  "endsWith", "includes", "indexOf", "lastIndexOf", "toLowerCase", "toUpperCase",
+  "padStart", "padEnd", "repeat", "substring", "localeCompare", "normalize", "search",
+  "map", "filter", "reduce", "reduceRight", "forEach", "find", "findIndex", "findLast",
+  "findLastIndex", "some", "every", "flat", "flatMap", "push", "pop", "shift", "unshift",
+  "splice", "concat", "sort", "toSorted", "reverse", "toReversed", "at", "fill",
+  "copyWithin", "has", "get", "set", "add", "delete", "clear", "keys", "values",
+  "entries", "toString", "valueOf", "toJSON", "toFixed", "toPrecision", "toExponential",
+  "then", "catch", "finally",
+  "toEqual", "toStrictEqual", "toBe", "toContain", "toContainEqual", "toThrow",
+  "toMatch", "toMatchObject", "toHaveLength", "toHaveProperty", "toHaveBeenCalled",
+  "toHaveBeenCalledWith", "toHaveBeenCalledTimes", "toBeTruthy", "toBeFalsy",
+  "toBeNull", "toBeUndefined", "toBeDefined", "toBeInstanceOf", "toBeGreaterThan",
+  "toBeGreaterThanOrEqual", "toBeLessThan", "toBeLessThanOrEqual", "toBeCloseTo",
 ]);
 
 const PYTHON_BUILTINS = new Set([
@@ -34,4 +65,9 @@ export const BUILTINS: Record<string, Set<string>> = {
   javascript: JS_TS_BUILTINS,
   python: PYTHON_BUILTINS,
   go: GO_BUILTINS,
+};
+
+export const RECEIVER_BUILTINS: Record<string, Set<string>> = {
+  typescript: JS_TS_RECEIVER_METHODS,
+  javascript: JS_TS_RECEIVER_METHODS,
 };
